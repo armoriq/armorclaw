@@ -196,8 +196,9 @@ Define local policies for additional control:
 
 ## Advanced: CSRG Merkle Proofs
 
-Each tool call sends its Merkle proof to `/iap/verify-step`, and the plugin
-blocks a call that has no proof. This is on by default; turn it off with:
+When a tool call carries an intent token, its Merkle proof is sent to
+`/iap/verify-step`, and the plugin blocks such a call when it has no proof.
+This is on by default; turn it off with:
 
 ```bash
 export REQUIRE_CSRG_PROOFS=false
