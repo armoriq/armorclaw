@@ -12,22 +12,6 @@ export type CsrgProofHeaders = {
   valueDigest?: string;
 };
 
-export type CsrgVerifyActionRequest = {
-  path: string;
-  value: unknown;
-  proof: { position: string; sibling_hash: string }[];
-  token: Record<string, unknown>;
-  context?: Record<string, unknown>;
-};
-
-export type CsrgVerifyActionResponse = {
-  allowed: boolean;
-  reason: string;
-  node_hash?: string;
-  path?: string;
-  merkle_root?: string;
-};
-
 export type VerifyStepResponse = {
   allowed: boolean;
   reason: string;
@@ -78,9 +62,7 @@ export type AuditLogResponse = {
 
 type IapVerificationOptions = {
   iapBaseUrl?: string;
-  csrgBaseUrl?: string;
   requireCsrgProofs?: boolean;
-  csrgVerifyEnabled?: boolean;
   timeoutMs?: number;
   logger?: LoggerLike;
   /** Sent as X-API-Key. Without it the backend rejects audit writes with 401. */
@@ -94,7 +76,6 @@ type JsonResponse<T> = {
   text: string;
 };
 
-const DEFAULT_CSRG_URL = "https://iap.armoriq.ai";
 const DEFAULT_BACKEND_URL = "https://api.armoriq.ai";
 
 function resolveIapBaseUrl(fallback?: string): string {
@@ -103,10 +84,6 @@ function resolveIapBaseUrl(fallback?: string): string {
     return configured;
   }
   return fallback || DEFAULT_BACKEND_URL;
-}
-
-function resolveCsrgBaseUrl(fallback?: string): string {
-  return fallback || process.env.CSRG_URL || DEFAULT_CSRG_URL;
 }
 
 function createLogger(logger?: LoggerLike): Required<LoggerLike> {
@@ -168,22 +145,16 @@ export class IAPVerificationService {
   private static lastAnnounced = "";
   private readonly logger: Required<LoggerLike>;
   private readonly iapBaseUrl: string;
-  private readonly csrgBaseUrl: string;
   private readonly requireCsrgProofs: boolean;
-  private readonly csrgVerifyEnabled: boolean;
   private readonly timeoutMs: number;
   private readonly apiKey: string | undefined;
 
   constructor(options: IapVerificationOptions = {}) {
     this.logger = createLogger(options.logger);
     this.iapBaseUrl = resolveIapBaseUrl(options.iapBaseUrl);
-    this.csrgBaseUrl = resolveCsrgBaseUrl(options.csrgBaseUrl);
     this.requireCsrgProofs =
       options.requireCsrgProofs ??
       (process.env.REQUIRE_CSRG_PROOFS ?? "true").toLowerCase() === "true";
-    this.csrgVerifyEnabled =
-      options.csrgVerifyEnabled ??
-      (process.env.CSRG_VERIFY_ENABLED ?? "true").toLowerCase() !== "false";
     this.timeoutMs = options.timeoutMs ?? 30000;
     this.apiKey = options.apiKey;
 
@@ -197,9 +168,8 @@ export class IAPVerificationService {
     // inbound message. It is startup state, not an event: say it once, on one
     // line, and only when it changes.
     const summary =
-      `IAP ${this.iapBaseUrl} | CSRG ${this.csrgBaseUrl}` +
-      ` | proofs=${this.requireCsrgProofs ? "required" : "optional"}` +
-      ` | verify=${this.csrgVerifyEnabled ? "on" : "off"}`;
+      `IAP ${this.iapBaseUrl}` +
+      ` | proofs=${this.requireCsrgProofs ? "required" : "optional"}`;
     if (summary !== IAPVerificationService.lastAnnounced) {
       IAPVerificationService.lastAnnounced = summary;
       this.logger.info(`armoriq: ${summary}`);
@@ -265,65 +235,6 @@ export class IAPVerificationService {
 
   csrgProofsRequired(): boolean {
     return this.requireCsrgProofs;
-  }
-
-  csrgVerifyIsEnabled(): boolean {
-    return this.csrgVerifyEnabled;
-  }
-
-  /**
-   * Verify action directly with CSRG service using cryptographic Merkle proof
-   * This is the CSRG-first verification path
-   */
-  async verifyWithCsrg(
-    path: string,
-    value: unknown,
-    proof: { position: string; sibling_hash: string }[],
-    token: Record<string, unknown>,
-    context?: Record<string, unknown>,
-  ): Promise<CsrgVerifyActionResponse> {
-    if (!this.csrgVerifyEnabled) {
-      throw new Error("CSRG verification is disabled");
-    }
-
-    this.logger.debug(`[CSRG] Calling /verify/action for path: ${path}`);
-
-    const payload: CsrgVerifyActionRequest = {
-      path,
-      value,
-      proof,
-      token,
-      context,
-    };
-
-    const response = await postJson<CsrgVerifyActionResponse>(
-      `${this.csrgBaseUrl}/verify/action`,
-      payload,
-      Math.min(this.timeoutMs, 15000),
-    );
-
-    if (response.ok && response.data) {
-      this.logger.info(
-        `[CSRG] /verify/action responded: ${response.data.allowed ? "ALLOWED" : "DENIED"} reason=${response.data.reason}`,
-      );
-      return response.data;
-    }
-
-    if (response.data) {
-      this.logger.error(`[CSRG] Error response: ${JSON.stringify(response.data)}`);
-      return {
-        allowed: false,
-        reason:
-          response.data.reason || `CSRG verification failed: ${response.text || "unknown error"}`,
-      };
-    }
-
-    return {
-      allowed: false,
-      reason: response.text
-        ? `CSRG verification failed: ${response.text}`
-        : `CSRG verification failed with status ${response.status}`,
-    };
   }
 
   /**

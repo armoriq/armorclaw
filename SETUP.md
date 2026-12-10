@@ -138,7 +138,6 @@ armoriq-openclaw-plugin/
 ├── .github/
 │   └── workflows/          # CI/CD pipelines
 ├── src/                    # Source files
-│   ├── crypto-policy.service.ts
 │   ├── iap-verfication.service.ts
 │   └── policy.ts
 ├── test/                   # Test files

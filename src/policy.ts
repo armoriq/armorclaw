@@ -300,51 +300,26 @@ function mergeRules(existing: PolicyRule[], updates: PolicyRule[]): PolicyRule[]
   return [...newRules, ...Array.from(updatedExisting.values())];
 }
 
-export type PolicyChangeCallback = (state: PolicyState) => void | Promise<void>;
-
 export class PolicyStore {
   private state: PolicyState;
   /** mtime of the file as this store last read or wrote it. */
   private lastLoadedMtimeMs = 0;
   private readonly filePath: string;
   private readonly logger?: { info?: (message: string) => void; warn?: (message: string) => void };
-  private readonly onPolicyChange?: PolicyChangeCallback;
-  private cryptoTokenDigest?: string;
 
   constructor(params: {
     filePath: string;
     basePolicy: PolicyDefinition;
     logger?: { info?: (message: string) => void; warn?: (message: string) => void };
-    onPolicyChange?: PolicyChangeCallback;
   }) {
     this.filePath = params.filePath;
     this.logger = params.logger;
-    this.onPolicyChange = params.onPolicyChange;
     this.state = {
       version: 0,
       updatedAt: new Date().toISOString(),
       policy: params.basePolicy,
       history: [],
     };
-  }
-
-  setCryptoTokenDigest(digest: string): void {
-    this.cryptoTokenDigest = digest;
-    this.logger?.info?.(`armoriq: crypto token digest set: ${digest.slice(0, 16)}...`);
-  }
-
-  getCryptoTokenDigest(): string | undefined {
-    return this.cryptoTokenDigest;
-  }
-
-  private async notifyPolicyChange(): Promise<void> {
-    if (this.onPolicyChange) {
-      try {
-        await this.onPolicyChange(this.state);
-      } catch (err) {
-        this.logger?.warn?.(`armoriq: policy change callback failed: ${String(err)}`);
-      }
-    }
   }
 
   async load(): Promise<void> {
@@ -452,7 +427,6 @@ export class PolicyStore {
     } catch {
       /* best effort: a failed stat only costs one extra reload */
     }
-    await this.notifyPolicyChange();
     return this.state;
   }
 
@@ -486,7 +460,6 @@ export class PolicyStore {
     } catch {
       /* best effort: a failed stat only costs one extra reload */
     }
-    await this.notifyPolicyChange();
     return this.state;
   }
 
@@ -532,7 +505,6 @@ export class PolicyStore {
     } catch {
       /* best effort: a failed stat only costs one extra reload */
     }
-    await this.notifyPolicyChange();
     return this.state;
   }
 }

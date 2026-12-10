@@ -166,18 +166,15 @@ pnpm dev gateway
 | `ARMORIQ_ENV` | Plugin config (`index.ts`) | `production` | `production`, `staging`, or `local` |
 | `IAP_BACKEND_URL` | `iap-verification.service.ts` | `https://api.armoriq.ai` | IAP backend for intent tokens |
 | `CONMAP_AUTO_URL` | `iap-verification.service.ts` | (fallback for IAP) | Alternative IAP URL |
-| `CSRG_URL` | `crypto-policy.service.ts`, `iap-verification.service.ts` | `https://iap.armoriq.ai` | CSRG cryptographic verification |
 | `IAP_ENDPOINT` | Plugin config (`index.ts`) | env-derived | Override only |
 | `PROXY_ENDPOINT` | Plugin config (`index.ts`) | env-derived | Override only |
 | `BACKEND_ENDPOINT` | Plugin config (`index.ts`) | env-derived | Override only |
 | `REQUIRE_CSRG_PROOFS` | `iap-verification.service.ts` | `true` | Require CSRG proof headers |
-| `CSRG_VERIFY_ENABLED` | `iap-verification.service.ts` | `true` | Enable CSRG /verify/action |
 | `USER_ID` | Plugin config | none | Default user ID |
 | `AGENT_ID` | Plugin config | none | Default agent ID |
 | `CONTEXT_ID` | Plugin config | none | Default context ID |
 | `ARMORIQ_POLICY_STORE_PATH` | Plugin config | none | Policy JSON file path |
 | `ARMORIQ_POLICY_UPDATE_ENABLED` | Plugin config | none | Allow policy updates |
-| `ARMORIQ_CRYPTO_POLICY_ENABLED` | Plugin config | none | Enable crypto policy |
 
 ---
 

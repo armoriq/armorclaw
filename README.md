@@ -109,7 +109,6 @@ All options live under `plugins.entries.armorclaw.config`:
 | `policy` | No | Local policy rules (allow/deny) |
 | `policyStorePath` | No | Path to policy store file |
 | `iapEndpoint` | No | Override only. SDK-resolved otherwise (also reads `IAP_ENDPOINT`) |
-| `csrgEndpoint` | No | CSRG endpoint (default: `https://iap.armoriq.ai`; also reads `CSRG_URL`) |
 | `backendEndpoint` | No | Override only. SDK-resolved otherwise (also reads `BACKEND_ENDPOINT`) |
 | `proxyEndpoint` | No | Override only. SDK-resolved otherwise (also reads `PROXY_ENDPOINT`) |
 
@@ -195,19 +194,15 @@ Define local policies for additional control:
 }
 ```
 
-## Advanced: CSRG Cryptographic Verification
+## Advanced: CSRG Merkle Proofs
 
-For maximum security, enable CSRG verification with Merkle tree proofs:
+When a tool call carries an intent token, its Merkle proof is sent to
+`/iap/verify-step`, and the plugin blocks such a call when it has no proof.
+This is on by default; turn it off with:
 
 ```bash
-export CSRG_VERIFY_ENABLED=true
-export REQUIRE_CSRG_PROOFS=true
+export REQUIRE_CSRG_PROOFS=false
 ```
-
-Both are already on by default, and `CSRG_URL` is derived from `ARMORIQ_ENV`, so
-set it only when pointing at a non-production stack.
-
-This provides tamper-proof verification that each tool execution matches the original intent.
 
 ## Troubleshooting
 
