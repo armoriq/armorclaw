@@ -10,7 +10,6 @@ Intent-based security enforcement for OpenClaw AI agents. Protect your AI assist
 - **Prompt Injection Protection** - Blocks malicious instructions embedded in files
 - **Data Exfiltration Prevention** - Prevents unauthorized file uploads and data leaks
 - **Policy Enforcement** - Fine-grained control over tool usage and data access
-- **Cryptographic Verification** - Optional CSRG Merkle tree proofs for tamper-proof intent tracking
 - **Fail-Closed Architecture** - Blocks execution when intent cannot be verified
 
 ## Installation
@@ -144,7 +143,6 @@ Before each tool execution, ArmorClaw:
 - Checks if the tool is in the approved plan
 - Validates the intent token hasn't expired
 - Applies local policy rules
-- Optionally verifies CSRG cryptographic proofs
 - **Blocks execution if any check fails**
 
 ### 3. Protection Examples
@@ -192,16 +190,6 @@ Define local policies for additional control:
     }
   }
 }
-```
-
-## Advanced: CSRG Merkle Proofs
-
-When a tool call carries an intent token, its Merkle proof is sent to
-`/iap/verify-step`, and the plugin blocks such a call when it has no proof.
-This is on by default; turn it off with:
-
-```bash
-export REQUIRE_CSRG_PROOFS=false
 ```
 
 ## Troubleshooting
