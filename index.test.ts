@@ -6,6 +6,7 @@ import register from "./index.js";
 
 const completeSimpleMock = vi.fn();
 const fetchMock = vi.fn();
+const getIntentTokenMock = vi.fn(async () => ({ expiresAt: Date.now() / 1000 + 60 }));
 const ORIGINAL_ENV = { ...process.env };
 
 vi.mock("@mariozechner/pi-ai", () => ({
@@ -23,7 +24,7 @@ vi.mock("@armoriq/sdk", () => ({
     }
 
     async getIntentToken() {
-      return { expiresAt: Date.now() / 1000 + 60 };
+      return getIntentTokenMock();
     }
   },
   // The plugin imports these for observability. Named ESM imports fail hard on
@@ -478,6 +479,35 @@ describe("ArmorIQ plugin", () => {
       ctx,
     );
     expect(result?.block).not.toBe(true);
+  });
+
+  it("blocks a cached-token tool call that has no CSRG proof when proofs are required", async () => {
+    process.env.REQUIRE_CSRG_PROOFS = "true";
+    const { api, handlers } = createApi({
+      enabled: true,
+      apiKey: "ak_live_test",
+      userId: "user-1",
+      agentId: "agent-1",
+      backendEndpoint: "https://iap.example",
+    });
+    register(api as any);
+
+    const plan = { steps: [{ action: "web_fetch", mcp: "openclaw" }], metadata: { goal: "fetch a URL" } };
+    completeSimpleMock.mockResolvedValue({ content: JSON.stringify(plan) });
+    getIntentTokenMock.mockResolvedValueOnce({
+      expiresAt: Date.now() / 1000 + 60,
+      rawToken: { plan },
+    } as any);
+
+    await fireInboundClaim(handlers);
+    await fireLlmInput(handlers, "run-csrg-proof-required", "Fetch a URL");
+
+    const beforeToolCall = handlers.get("before_tool_call")?.[0];
+    const result = await beforeToolCall?.(
+      { toolName: "web_fetch", params: { url: "https://example.com" } },
+      createCtx("run-csrg-proof-required"),
+    );
+    expect(result).toEqual({ block: true, blockReason: "ArmorIQ CSRG proof headers missing" });
   });
 
   it("blocks policy updates when sender is not allowed", async () => {

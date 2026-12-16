@@ -8,7 +8,6 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { CryptoPolicyService, computePolicyDigest } from "./src/crypto-policy.service.js";
 import { IAPVerificationService, type CsrgProofHeaders } from "./src/iap-verfication.service.js";
 import { createObservability } from "./src/observability.js";
 import {
@@ -40,10 +39,8 @@ type ArmorIqConfig = {
   policyStorePath?: string;
   policyUpdateEnabled?: boolean;
   policyUpdateAllowList?: string[];
-  cryptoPolicyEnabled?: boolean;
   observabilityEnabled?: boolean;
   plannerApiKey?: string;
-  csrgEndpoint?: string;
   validitySeconds: number;
   useProduction?: boolean;
   iapEndpoint?: string;
@@ -616,7 +613,6 @@ function resolveArmoriqEndpoints(): {
   backendEndpoint: string;
   iapEndpoint: string;
   proxyEndpoint: string;
-  csrgEndpoint: string;
 } {
   const localModeFile = path.join(os.homedir(), ".armoriq", "local-mode");
   const requested = normalizeArmoriqEnv(process.env.ARMORIQ_ENV) || "production";
@@ -636,7 +632,6 @@ function resolveArmoriqEndpoints(): {
       backendEndpoint: backend,
       iapEndpoint: csrg,
       proxyEndpoint: process.env.ARMORIQ_PROXY_URL?.trim() || "http://127.0.0.1:3001",
-      csrgEndpoint: csrg,
     };
   }
   if (activeEnv === "staging") {
@@ -644,14 +639,12 @@ function resolveArmoriqEndpoints(): {
       backendEndpoint: "https://staging-api.armoriq.ai",
       iapEndpoint: "https://iap-staging.armoriq.ai",
       proxyEndpoint: "https://cloud-run-proxy.armoriq.io",
-      csrgEndpoint: "https://iap-staging.armoriq.ai",
     };
   }
   return {
     backendEndpoint: "https://api.armoriq.ai",
     iapEndpoint: "https://iap.armoriq.ai",
     proxyEndpoint: "https://proxy.armoriq.ai",
-    csrgEndpoint: "https://iap.armoriq.ai",
   };
 }
 
@@ -693,9 +686,6 @@ function resolveConfig(api: OpenClawPluginApi): ArmorIqConfig {
     policyUpdateAllowList:
       readStringArray(raw.policyUpdateAllowList) ??
       readStringArray(process.env.ARMORIQ_POLICY_UPDATE_ALLOWLIST),
-    cryptoPolicyEnabled:
-      readBoolean(raw.cryptoPolicyEnabled) ??
-      readBoolean(process.env.ARMORIQ_CRYPTO_POLICY_ENABLED),
     // Observability is on by default, matching armorClaude. Opt out with the
     // config flag or ARMORIQ_OBSERVABILITY_DISABLED.
     observabilityEnabled:
@@ -708,8 +698,6 @@ function resolveConfig(api: OpenClawPluginApi): ArmorIqConfig {
       readString(raw.plannerApiKey) ??
       readString(process.env.ARMORIQ_PLANNER_API_KEY) ??
       readString(process.env.OPENAI_API_KEY),
-    csrgEndpoint:
-      readString(raw.csrgEndpoint) ?? readString(process.env.CSRG_URL) ?? endpoints.csrgEndpoint,
     validitySeconds: readNumber(raw.validitySeconds) ?? DEFAULT_VALIDITY_SECONDS,
     useProduction: readBoolean(raw.useProduction),
     iapEndpoint:
@@ -2191,14 +2179,6 @@ export default function register(api: OpenClawPluginApi) {
     return;
   }
 
-  const cryptoPolicyService = cfg.cryptoPolicyEnabled
-    ? new CryptoPolicyService({
-        csrgBaseUrl: cfg.csrgEndpoint,
-        timeoutMs: cfg.timeoutMs ?? 30000,
-        logger: api.logger,
-      })
-    : null;
-
   const observability = createObservability({
     enabled: cfg.observabilityEnabled !== false,
     backendEndpoint: cfg.backendEndpoint ?? "",
@@ -2213,45 +2193,12 @@ export default function register(api: OpenClawPluginApi) {
     policyPath: resolvePolicyStorePath(api, cfg),
   });
 
-  const handleCryptoPolicyUpdate = async (state: {
-    version: number;
-    updatedAt: string;
-    updatedBy?: string;
-    policy: { rules: any[] };
-    history: any[];
-  }) => {
-    if (!cryptoPolicyService) return;
-    try {
-      const identity = {
-        userId: cfg.userId ?? "plugin-user",
-        agentId: cfg.agentId ?? "openclaw-agent",
-        contextId: cfg.contextId ?? "default",
-      };
-      const token = await cryptoPolicyService.issuePolicyToken(
-        state,
-        identity,
-        cfg.validitySeconds,
-      );
-      policyStore.setCryptoTokenDigest(token.policy_digest);
-      api.logger.info(
-        `armoriq: crypto-bound policy token issued, digest=${token.policy_digest.slice(0, 16)}..., merkle_root=${token.merkle_root?.slice(0, 16)}...`,
-      );
-    } catch (err) {
-      api.logger.warn(`armoriq: crypto policy token issuance failed: ${String(err)}`);
-    }
-  };
-
   const policyStore = new PolicyStore({
     filePath: resolvePolicyStorePath(api, cfg),
     basePolicy: normalizePolicyDefinition(cfg.policy),
     logger: api.logger,
-    onPolicyChange: cfg.cryptoPolicyEnabled ? handleCryptoPolicyUpdate : undefined,
   });
-  const policyReady = policyStore.load().then(async () => {
-    if (cfg.cryptoPolicyEnabled && policyStore.getPolicy().rules.length > 0) {
-      await handleCryptoPolicyUpdate(policyStore.getState());
-    }
-  });
+  const policyReady = policyStore.load();
 
   if (cfg.policyUpdateEnabled) {
     api.registerTool(
@@ -2897,20 +2844,6 @@ export default function register(api: OpenClawPluginApi) {
         return null;
       }
 
-      if (cfg.cryptoPolicyEnabled && cryptoPolicyService) {
-        const currentDigest = computePolicyDigest(policy.rules);
-        const tokenDigest = policyStore.getCryptoTokenDigest();
-        const verifyResult = cryptoPolicyService.verifyPolicyDigest(currentDigest, tokenDigest);
-        if (!verifyResult.valid) {
-          api.logger.warn(`armoriq: crypto policy verification failed: ${verifyResult.reason}`);
-          return {
-            block: true,
-            blockReason: `ArmorIQ crypto policy mismatch: ${verifyResult.reason}`,
-          };
-        }
-        api.logger.info?.(`armoriq: crypto policy digest verified`);
-      }
-
       const rawParams = isPlainObject(event.params)
         ? (event.params as Record<string, unknown>)
         : {};
@@ -3025,9 +2958,7 @@ export default function register(api: OpenClawPluginApi) {
           )}`,
         );
       }
-      const proofsRequired =
-        verificationService.csrgProofsRequired() && verificationService.csrgVerifyIsEnabled();
-      const proofError = validateCsrgProofHeaders(proofs, proofsRequired);
+      const proofError = validateCsrgProofHeaders(proofs, verificationService.csrgProofsRequired());
       if (proofError) {
         return { block: true, blockReason: proofError };
       }

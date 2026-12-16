@@ -377,33 +377,3 @@ describe("ArmorIQ Intent Drift Attack Scenarios", () => {
     });
   });
 });
-
-describe("CSRG vs IAP URL Distinction", () => {
-  it("should document the URL purposes", () => {
-    const urls = {
-      csrg: "http://localhost:8000",
-      iap: "http://localhost:8000",
-      backend: "http://localhost:3000",
-      proxy: "http://localhost:3001",
-    };
-
-    expect(urls.csrg).toBe("http://localhost:8000");
-    expect(urls.iap).toBe("http://localhost:8000");
-
-    const csrgEndpoints = [
-      "POST /intent - Create CSRG intent with Merkle tree",
-      "POST /verify/action - Verify tool call against Merkle proof",
-      "GET /intent/{id}/proof - Get Merkle proof for step",
-      "POST /delegation/create - Create delegation token",
-    ];
-
-    const iapEndpoints = [
-      "POST /iap/process - Issue intent token with policy validation",
-      "POST /iap/verify-step - Verify step (fallback from CSRG)",
-      "POST /iap/audit-log - Record tool execution audit",
-    ];
-
-    expect(csrgEndpoints.length).toBeGreaterThan(0);
-    expect(iapEndpoints.length).toBeGreaterThan(0);
-  });
-});

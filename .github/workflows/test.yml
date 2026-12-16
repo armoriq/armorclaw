@@ -11,12 +11,15 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        node-version: [20, 22]
-        # Explicit OpenClaw compat matrix. The dev pin in package.json is
-        # the LTS (2026.6.34); this second cell also proves us green on
-        # the current beta release channel so we know before it becomes
-        # the next LTS.
-        openclaw-version: ['2026.6.34', 'latest']
+        # The LTS (2026.6.34, pinned in package.json) needs Node 22.19 or later,
+        # and the newest release needs Node 24.16 or later, so each runs only where it can.
+        include:
+          - node-version: 22
+            openclaw-version: '2026.6.34'
+          - node-version: 24
+            openclaw-version: '2026.6.34'
+          - node-version: 24
+            openclaw-version: 'latest'
     steps:
       - uses: actions/checkout@v4
 
