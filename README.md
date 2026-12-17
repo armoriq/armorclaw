@@ -10,7 +10,7 @@ Intent-based security enforcement for OpenClaw AI agents. Protect your AI assist
 - **Prompt Injection Protection** - Blocks malicious instructions embedded in files
 - **Data Exfiltration Prevention** - Prevents unauthorized file uploads and data leaks
 - **Policy Enforcement** - Fine-grained control over tool usage and data access
-- **Fail-Closed Architecture** - Blocks execution when intent cannot be verified
+- **Fail-Closed Checks** - Blocks a tool call when its intent token is missing or expired, the tool is not in the plan, or policy denies it
 
 ## Installation
 

@@ -264,10 +264,8 @@ Intent token issued: id=..., plan_hash=..., expires=60.0s, stepProofs=8
 
 [plugins] armoriq: [tool_call] tool=read
 [plugins] armoriq: plan check (cached token) tool=read steps=2 status=ok
-[plugins] armoriq: verify-step result tool=read allowed=true reason=Token valid, proof verified, policy allows
 
 [plugins] armoriq: [tool_call] tool=message
-[plugins] armoriq: verify-step result tool=message allowed=true reason=Token valid, proof verified, policy allows
 ```
 
 Policy operations via Telegram (v2026.2.12 patched):
@@ -280,7 +278,6 @@ This confirms:
 - Plugin loads and registers hooks
 - Intent planning works (uses `model` from extended context)
 - Token issuance works (IAP backend)
-- Step verification works (CSRG)
 - Policy enforcement works (deny/allow based on rules)
 - Policy list/update/reset work via Telegram with proper identity context
 

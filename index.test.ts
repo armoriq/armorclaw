@@ -506,9 +506,6 @@ describe("ArmorIQ plugin", () => {
         expiresAt: Date.now() / 1000 + 60,
         jwtToken: "jwt-1",
         rawToken: { plan },
-        stepProofs: [
-          { path: "/steps/[0]/action", proof: [{ position: "left", sibling_hash: "aa" }], value_digest: "d0" },
-        ],
       } as any);
       await fireInboundClaim(handlers);
       await fireLlmInput(handlers, runId, "Read a file and fetch a page");
