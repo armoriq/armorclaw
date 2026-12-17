@@ -155,7 +155,6 @@ describe("ArmorIQ plugin", () => {
         process.env[key] = value;
       }
     }
-    process.env.REQUIRE_CSRG_PROOFS = "false";
     observedPolicyCalls.length = 0;
     fakeHome = await fs.mkdtemp(join(tmpdir(), "armorclaw-home-"));
     process.env.HOME = fakeHome;
@@ -481,33 +480,54 @@ describe("ArmorIQ plugin", () => {
     expect(result?.block).not.toBe(true);
   });
 
-  it("blocks a cached-token tool call that has no CSRG proof when proofs are required", async () => {
-    process.env.REQUIRE_CSRG_PROOFS = "true";
-    const { api, handlers } = createApi({
-      enabled: true,
-      apiKey: "ak_live_test",
-      userId: "user-1",
-      agentId: "agent-1",
-      backendEndpoint: "https://iap.example",
+  describe("a tool call on the plan the intent token carries", () => {
+    const plan = {
+      steps: [
+        { action: "read", mcp: "openclaw" },
+        { action: "web_fetch", mcp: "openclaw" },
+      ],
+      metadata: { goal: "read a file and fetch a page" },
+    };
+
+    async function callOnTokenPlan(runId: string, toolName: string, params: Record<string, unknown>) {
+      const policyStorePath = join(fakeHome, "policy.json");
+      await fs.writeFile(policyStorePath, JSON.stringify({ deny: ["web_fetch"] }));
+      const { api, handlers } = createApi({
+        enabled: true,
+        apiKey: "ak_live_test",
+        userId: "user-1",
+        agentId: "agent-1",
+        backendEndpoint: "https://iap.example",
+        policyStorePath,
+      });
+      register(api as any);
+      completeSimpleMock.mockResolvedValue({ content: JSON.stringify(plan) });
+      getIntentTokenMock.mockResolvedValueOnce({
+        expiresAt: Date.now() / 1000 + 60,
+        jwtToken: "jwt-1",
+        rawToken: { plan },
+      } as any);
+      await fireInboundClaim(handlers);
+      await fireLlmInput(handlers, runId, "Read a file and fetch a page");
+      return handlers.get("before_tool_call")?.[0]?.({ toolName, params }, createCtx(runId));
+    }
+
+    it("runs an in-plan call the policy allows, with no request to the backend", async () => {
+      const result = await callOnTokenPlan("run-token-allowed", "read", { path: "demo.txt" });
+      expect(result).toEqual({ params: { path: "demo.txt" } });
+      expect(fetchMock).not.toHaveBeenCalled();
     });
-    register(api as any);
 
-    const plan = { steps: [{ action: "web_fetch", mcp: "openclaw" }], metadata: { goal: "fetch a URL" } };
-    completeSimpleMock.mockResolvedValue({ content: JSON.stringify(plan) });
-    getIntentTokenMock.mockResolvedValueOnce({
-      expiresAt: Date.now() / 1000 + 60,
-      rawToken: { plan },
-    } as any);
+    it("blocks an in-plan call the policy denies", async () => {
+      const result = await callOnTokenPlan("run-token-policy-deny", "web_fetch", { url: "https://example.com" });
+      expect(result).toEqual({ block: true, blockReason: "ArmorIQ policy deny: deny_0_web_fetch" });
+    });
 
-    await fireInboundClaim(handlers);
-    await fireLlmInput(handlers, "run-csrg-proof-required", "Fetch a URL");
-
-    const beforeToolCall = handlers.get("before_tool_call")?.[0];
-    const result = await beforeToolCall?.(
-      { toolName: "web_fetch", params: { url: "https://example.com" } },
-      createCtx("run-csrg-proof-required"),
-    );
-    expect(result).toEqual({ block: true, blockReason: "ArmorIQ CSRG proof headers missing" });
+    it("blocks a call that is not in the plan", async () => {
+      const result = await callOnTokenPlan("run-token-off-plan", "exec", { command: "ls" });
+      expect(result?.block).toBe(true);
+      expect(result?.blockReason).toContain('ArmorIQ blocked "exec": it is not in the approved intent plan');
+    });
   });
 
   it("blocks policy updates when sender is not allowed", async () => {

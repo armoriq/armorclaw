@@ -4,11 +4,10 @@ import type { OpenClawPluginApi } from "openclaw/plugin-sdk";
 import { ArmorIQClient } from "@armoriq/sdk";
 import { completeSimple } from "@mariozechner/pi-ai";
 import { Type } from "@sinclair/typebox";
-import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { IAPVerificationService, type CsrgProofHeaders } from "./src/iap-verfication.service.js";
+import { IAPVerificationService } from "./src/iap-verfication.service.js";
 import { createObservability } from "./src/observability.js";
 import {
   PolicyStore,
@@ -92,7 +91,6 @@ type PlanCacheEntry = {
   tokenPlan?: Record<string, unknown>;
   plan: Record<string, unknown>;
   allowedActions: Set<string>;
-  executedStepIndices: Set<number>;
   /**
    * Audit keys already written for this run. A blocked tool is retried by the
    * agent, and every retry re-entered after_tool_call, so one refused action
@@ -109,12 +107,6 @@ type PlanCacheEntry = {
   planId?: string;
   // Raw JWT we can replay on follow-up audit calls without re-issuing.
   jwtToken?: string;
-};
-
-type ContextTokenExecutionEntry = {
-  tokenHash: string;
-  usedStepIndices: Set<number>;
-  updatedAt: number;
 };
 
 const DEFAULT_VALIDITY_SECONDS = 6000;
@@ -161,7 +153,6 @@ const sessionKeyIndex = new Map<string, string>();
  * run, which is what the composite key was protecting against.
  */
 const runIdIndex = new Map<string, string>();
-const contextTokenExecutionCache = new Map<string, ContextTokenExecutionEntry>();
 const senderIdentityCache = new Map<string, SenderIdentityEntry>();
 const planningPromises = new Map<string, Promise<void>>();
 
@@ -894,382 +885,6 @@ function resolveRunKey(ctx: ToolContext): string | null {
 
 function normalizeToolName(value: string): string {
   return value.trim().toLowerCase();
-}
-
-function parseCsrgProofHeaders(ctx: Record<string, unknown>): {
-  proofs?: CsrgProofHeaders;
-  error?: string;
-} {
-  const path = readString(ctx.csrgPath);
-  const valueDigest = readString(ctx.csrgValueDigest);
-  const proofRaw = readString(ctx.csrgProofRaw);
-  if (!path && !valueDigest && !proofRaw) {
-    return {};
-  }
-
-  let proof: unknown = undefined;
-  if (proofRaw) {
-    try {
-      proof = JSON.parse(proofRaw);
-    } catch {
-      return { error: "ArmorIQ CSRG proof header invalid JSON" };
-    }
-    if (!Array.isArray(proof)) {
-      return { error: "ArmorIQ CSRG proof header must be a JSON array" };
-    }
-  }
-
-  return { proofs: { path, valueDigest, proof } };
-}
-
-function validateCsrgProofHeaders(
-  proofs: CsrgProofHeaders | undefined,
-  required: boolean,
-): string | null {
-  if (!required) {
-    return null;
-  }
-  if (!proofs) {
-    return "ArmorIQ CSRG proof headers missing";
-  }
-  if (!proofs.path) {
-    return "ArmorIQ CSRG path header missing";
-  }
-  if (!proofs.valueDigest) {
-    return "ArmorIQ CSRG value digest header missing";
-  }
-  if (!proofs.proof || !Array.isArray(proofs.proof)) {
-    return "ArmorIQ CSRG proof header missing";
-  }
-  return null;
-}
-
-function sha256Hex(value: string): string {
-  return createHash("sha256").update(value).digest("hex");
-}
-
-function parseStepIndex(value: unknown): number | null {
-  if (typeof value === "number" && Number.isFinite(value)) {
-    return value;
-  }
-  if (typeof value === "string") {
-    const parsed = Number.parseInt(value.trim(), 10);
-    if (Number.isFinite(parsed)) {
-      return parsed;
-    }
-  }
-  return null;
-}
-
-function extractStepInputCandidates(step: Record<string, unknown>): Record<string, unknown>[] {
-  const candidates: Record<string, unknown>[] = [];
-
-  const metadata = step.metadata;
-  if (isPlainObject(metadata)) {
-    const inputs = metadata.inputs;
-    if (isPlainObject(inputs)) {
-      candidates.push(inputs);
-    }
-  }
-
-  if (isPlainObject(step.params)) {
-    candidates.push(step.params);
-  }
-  if (isPlainObject(step.arguments)) {
-    candidates.push(step.arguments);
-  }
-
-  return candidates;
-}
-
-function isSubsetValue(needle: unknown, haystack: unknown): boolean {
-  if (needle === haystack) {
-    return true;
-  }
-  if (typeof needle !== typeof haystack) {
-    return false;
-  }
-  if (needle && typeof needle === "object") {
-    if (Array.isArray(needle)) {
-      if (!Array.isArray(haystack) || needle.length !== haystack.length) {
-        return false;
-      }
-      for (let idx = 0; idx < needle.length; idx += 1) {
-        if (!isSubsetValue(needle[idx], (haystack as unknown[])[idx])) {
-          return false;
-        }
-      }
-      return true;
-    }
-    if (!haystack || typeof haystack !== "object" || Array.isArray(haystack)) {
-      return false;
-    }
-    const haystackRecord = haystack as Record<string, unknown>;
-    for (const [key, value] of Object.entries(needle as Record<string, unknown>)) {
-      if (!(key in haystackRecord)) {
-        return false;
-      }
-      if (!isSubsetValue(value, haystackRecord[key])) {
-        return false;
-      }
-    }
-    return true;
-  }
-  return false;
-}
-
-function findPlanStepIndices(
-  plan: Record<string, unknown>,
-  toolName: string,
-  toolParams?: Record<string, unknown>,
-): { matches: number[]; paramMatches: number[] } {
-  const steps = Array.isArray(plan.steps) ? plan.steps : [];
-  const normalizedTool = normalizeToolName(toolName);
-  const matches: number[] = [];
-  const paramMatches: number[] = [];
-  for (let idx = 0; idx < steps.length; idx += 1) {
-    const step = steps[idx];
-    if (!step || typeof step !== "object") {
-      continue;
-    }
-    const action =
-      typeof (step as { action?: unknown }).action === "string"
-        ? String((step as { action?: unknown }).action)
-        : typeof (step as { tool?: unknown }).tool === "string"
-          ? String((step as { tool?: unknown }).tool)
-          : "";
-    if (normalizeToolName(action) !== normalizedTool) {
-      continue;
-    }
-    matches.push(idx);
-    if (toolParams) {
-      const inputCandidates = extractStepInputCandidates(step as Record<string, unknown>);
-      if (inputCandidates.some((inputs) => isSubsetValue(inputs, toolParams))) {
-        paramMatches.push(idx);
-      }
-    }
-  }
-  return { matches, paramMatches };
-}
-
-function readStepProofsFromToken(tokenObj: Record<string, unknown>): unknown[] | null {
-  if (Array.isArray(tokenObj.stepProofs)) {
-    return tokenObj.stepProofs;
-  }
-  if (Array.isArray((tokenObj as { step_proofs?: unknown }).step_proofs)) {
-    return (tokenObj as { step_proofs?: unknown[] }).step_proofs ?? null;
-  }
-  const rawToken = tokenObj.rawToken;
-  if (rawToken && typeof rawToken === "object") {
-    if (Array.isArray((rawToken as { stepProofs?: unknown }).stepProofs)) {
-      return (rawToken as { stepProofs?: unknown[] }).stepProofs ?? null;
-    }
-    if (Array.isArray((rawToken as { step_proofs?: unknown }).step_proofs)) {
-      return (rawToken as { step_proofs?: unknown[] }).step_proofs ?? null;
-    }
-  }
-  return null;
-}
-
-function resolveStepProofEntry(
-  stepProofs: unknown[],
-  stepIndex: number,
-): { proof?: unknown; path?: string; valueDigest?: string; stepIndex: number } | null {
-  const entry = stepProofs[stepIndex];
-  if (!entry) {
-    return null;
-  }
-  if (Array.isArray(entry)) {
-    return { proof: entry, stepIndex };
-  }
-  if (typeof entry === "object") {
-    const record = entry as Record<string, unknown>;
-    const proof = Array.isArray(record.proof) ? record.proof : undefined;
-    const path =
-      readString(record.path) ??
-      readString(record.step_path) ??
-      readString(record.csrg_path) ??
-      undefined;
-    const indexFromField = parseStepIndex(record.step_index) ?? parseStepIndex(record.stepIndex);
-    const indexFromPath = parseStepIndexFromPath(path);
-    const resolvedStepIndex = indexFromField ?? indexFromPath ?? stepIndex;
-    const valueDigest =
-      readString(record.value_digest) ??
-      readString(record.valueDigest) ??
-      readString(record.csrg_value_digest) ??
-      undefined;
-    return { proof, path, valueDigest, stepIndex: resolvedStepIndex };
-  }
-  return null;
-}
-
-function parseStepIndexFromPath(path?: string): number | null {
-  if (!path) {
-    return null;
-  }
-  const match = path.match(/\/steps\/\[(\d+)\]/);
-  if (!match) {
-    return null;
-  }
-  const index = Number.parseInt(match[1] ?? "", 10);
-  return Number.isFinite(index) ? index : null;
-}
-
-function getContextTokenUsedStepIndices(
-  runKey: string | null,
-  tokenRaw: string,
-): Set<number> | undefined {
-  if (!runKey) {
-    return undefined;
-  }
-  const tokenHash = sha256Hex(tokenRaw);
-  const cached = contextTokenExecutionCache.get(runKey);
-  if (cached && cached.tokenHash === tokenHash) {
-    cached.updatedAt = Date.now();
-    return cached.usedStepIndices;
-  }
-  const entry: ContextTokenExecutionEntry = {
-    tokenHash,
-    usedStepIndices: new Set<number>(),
-    updatedAt: Date.now(),
-  };
-  contextTokenExecutionCache.set(runKey, entry);
-  return entry.usedStepIndices;
-}
-
-function scoreProofPath(path?: string): number {
-  if (!path) {
-    return 0;
-  }
-  if (/\/(action|tool)$/i.test(path)) {
-    return 3;
-  }
-  if (/\/(arguments|params|metadata)$/i.test(path)) {
-    return 1;
-  }
-  return 2;
-}
-
-function chooseProofEntry(
-  entries: Array<{ stepIndex: number; proof?: unknown; path?: string; valueDigest?: string }>,
-  usedStepIndices?: Set<number>,
-): { stepIndex: number; proof?: unknown; path?: string; valueDigest?: string } | null {
-  if (!entries.length) {
-    return null;
-  }
-  const stepGroups = new Map<
-    number,
-    Array<{ stepIndex: number; proof?: unknown; path?: string; valueDigest?: string }>
-  >();
-  for (const entry of entries) {
-    const list = stepGroups.get(entry.stepIndex) ?? [];
-    list.push(entry);
-    stepGroups.set(entry.stepIndex, list);
-  }
-
-  const orderedStepIndices = Array.from(stepGroups.keys()).sort((a, b) => {
-    const aUsed = usedStepIndices?.has(a) ? 1 : 0;
-    const bUsed = usedStepIndices?.has(b) ? 1 : 0;
-    if (aUsed !== bUsed) {
-      return aUsed - bUsed;
-    }
-    return a - b;
-  });
-  const selectedStepIndex = orderedStepIndices[0];
-  if (selectedStepIndex === undefined) {
-    return null;
-  }
-  const candidates = stepGroups.get(selectedStepIndex) ?? [];
-  candidates.sort((a, b) => {
-    const pathScore = scoreProofPath(b.path) - scoreProofPath(a.path);
-    if (pathScore !== 0) {
-      return pathScore;
-    }
-    const digestScore = Number(Boolean(b.valueDigest)) - Number(Boolean(a.valueDigest));
-    if (digestScore !== 0) {
-      return digestScore;
-    }
-    return 0;
-  });
-  return candidates[0] ?? null;
-}
-
-function resolveCsrgProofsFromToken(params: {
-  intentTokenRaw: string;
-  plan: Record<string, unknown>;
-  toolName: string;
-  toolParams: unknown;
-  usedStepIndices?: Set<number>;
-}): (CsrgProofHeaders & { stepIndex: number }) | null {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(params.intentTokenRaw);
-  } catch {
-    return null;
-  }
-  if (!parsed || typeof parsed !== "object") {
-    return null;
-  }
-  const tokenObj = parsed as Record<string, unknown>;
-  const stepProofs = readStepProofsFromToken(tokenObj);
-  if (!stepProofs || stepProofs.length === 0) {
-    return null;
-  }
-  const steps = Array.isArray(params.plan.steps) ? params.plan.steps : [];
-  const toolParams = isPlainObject(params.toolParams) ? params.toolParams : undefined;
-  const { matches, paramMatches } = findPlanStepIndices(params.plan, params.toolName, toolParams);
-  if (matches.length === 0) {
-    return null;
-  }
-  const resolvedEntries: Array<{
-    stepIndex: number;
-    proof?: unknown;
-    path?: string;
-    valueDigest?: string;
-  }> = [];
-  for (let idx = 0; idx < stepProofs.length; idx += 1) {
-    const entry = resolveStepProofEntry(stepProofs, idx);
-    if (!entry?.proof || !Array.isArray(entry.proof)) {
-      continue;
-    }
-    resolvedEntries.push(entry);
-  }
-
-  const entriesMatchingTool = resolvedEntries.filter((resolved) =>
-    matches.includes(resolved.stepIndex),
-  );
-  if (entriesMatchingTool.length === 0) {
-    return null;
-  }
-
-  const entriesMatchingParams =
-    paramMatches.length > 0
-      ? entriesMatchingTool.filter((entry) => paramMatches.includes(entry.stepIndex))
-      : [];
-
-  const selectedEntry = chooseProofEntry(
-    entriesMatchingParams.length > 0 ? entriesMatchingParams : entriesMatchingTool,
-    params.usedStepIndices,
-  );
-  if (
-    !selectedEntry ||
-    typeof selectedEntry.stepIndex !== "number" ||
-    !selectedEntry.proof ||
-    !Array.isArray(selectedEntry.proof)
-  ) {
-    return null;
-  }
-  const stepIndex = selectedEntry.stepIndex;
-  const path = selectedEntry.path ?? `/steps/[${stepIndex}]/action`;
-  const stepObj = steps[stepIndex];
-  const action =
-    typeof (stepObj as { action?: unknown }).action === "string"
-      ? String((stepObj as { action?: unknown }).action)
-      : typeof (stepObj as { tool?: unknown }).tool === "string"
-        ? String((stepObj as { tool?: unknown }).tool)
-        : params.toolName;
-  const valueDigest = selectedEntry.valueDigest ?? sha256Hex(JSON.stringify(action));
-  return { path, proof: selectedEntry.proof, valueDigest, stepIndex };
 }
 
 /**
@@ -2494,7 +2109,6 @@ export default function register(api: OpenClawPluginApi) {
           token: null,
           plan: { steps: [], metadata: { goal: "invalid" } },
           allowedActions: new Set(),
-          executedStepIndices: new Set(),
           auditedKeys: new Set<string>(),
           createdAt: Date.now(),
           error: "ArmorIQ identity missing (userId/agentId)",
@@ -2616,7 +2230,6 @@ export default function register(api: OpenClawPluginApi) {
           tokenPlan,
           plan: tokenPlan,
           allowedActions: extractAllowedActions(tokenPlan),
-          executedStepIndices: new Set<number>(),
           auditedKeys: new Set<string>(),
           createdAt: Date.now(),
           expiresAt:
@@ -2668,7 +2281,6 @@ export default function register(api: OpenClawPluginApi) {
           token: null,
           plan: { steps: [], metadata: { goal: "invalid" } },
           allowedActions: new Set(),
-          executedStepIndices: new Set(),
           auditedKeys: new Set<string>(),
           createdAt: Date.now(),
           error: `ArmorIQ planning failed: ${message}`,
@@ -2724,7 +2336,6 @@ export default function register(api: OpenClawPluginApi) {
     }
 
     planCache.delete(cacheKey);
-    contextTokenExecutionCache.delete(cacheKey);
     planningPromises.delete(cacheKey);
     sessionKeyIndex.delete(runKey);
     // The runId alias must go too, or the map grows for the life of the gateway.
@@ -2921,94 +2532,6 @@ export default function register(api: OpenClawPluginApi) {
       }
       return event.params ? { params: event.params as Record<string, unknown> } : undefined;
     }
-    const verifyWithIap = async (
-      tokenRaw: string,
-      plan: Record<string, unknown>,
-      usedStepIndices?: Set<number>,
-    ): Promise<{ block: true; blockReason: string } | { block: false; stepIndex?: number }> => {
-      const proofParse = parseCsrgProofHeaders(toolCtx);
-      if (proofParse.error) {
-        return { block: true, blockReason: proofParse.error };
-      }
-      let proofs = proofParse.proofs;
-      let resolvedStepIndex = parseStepIndexFromPath(proofs?.path) ?? undefined;
-      if (!proofs) {
-        const resolvedProofs = resolveCsrgProofsFromToken({
-          intentTokenRaw: tokenRaw,
-          plan,
-          toolName: event.toolName,
-          toolParams: event.params,
-          usedStepIndices,
-        });
-        if (resolvedProofs) {
-          proofs = resolvedProofs;
-          resolvedStepIndex = resolvedProofs.stepIndex;
-        }
-      }
-      const proofCount = proofs?.proof && Array.isArray(proofs.proof) ? proofs.proof.length : 0;
-      // The matching "verify-step result" line reports the outcome, which is
-      // what an operator needs. The request side is for tracing a proof that
-      // did not land, so it is debug-gated.
-      if (armoriqDebug) {
-        api.logger.info(
-          `armoriq: verify-step request tool=${event.toolName} runId=${String(
-            toolCtx.runId ?? "",
-          )} proofs=${proofs ? "present" : "none"} proofCount=${proofCount} path=${String(
-            proofs?.path ?? "",
-          )}`,
-        );
-      }
-      const proofError = validateCsrgProofHeaders(proofs, verificationService.csrgProofsRequired());
-      if (proofError) {
-        return { block: true, blockReason: proofError };
-      }
-
-      let verifyToken = tokenRaw;
-      try {
-        const parsed = JSON.parse(tokenRaw);
-        if (parsed?.jwtToken) {
-          verifyToken = parsed.jwtToken;
-          if (armoriqDebug) {
-            api.logger.info(
-              `armoriq: using jwtToken for verification (length=${verifyToken.length})`,
-            );
-          }
-        } else {
-          api.logger.warn(
-            `armoriq: no jwtToken in token, using raw (keys=${Object.keys(parsed).join(",")})`,
-          );
-        }
-      } catch {
-        api.logger.warn(`armoriq: failed to parse tokenRaw, using as-is`);
-      }
-
-      try {
-        const verifyResult = await verificationService.verifyStep(
-          verifyToken,
-          proofs,
-          event.toolName,
-        );
-        api.logger.info(
-          `armoriq: verify-step result tool=${event.toolName} allowed=${
-            verifyResult.allowed
-          } reason=${verifyResult.reason || "n/a"}`,
-        );
-        if (!verifyResult.allowed) {
-          return {
-            block: true,
-            blockReason: verifyResult.reason || "ArmorIQ intent verification denied",
-          };
-        }
-      } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
-        return {
-          block: true,
-          blockReason: `ArmorIQ intent verification failed: ${message}`,
-        };
-      }
-      return { block: false, stepIndex: resolvedStepIndex };
-    };
-
     if (!cfg.apiKey) {
       return { block: true, blockReason: "ArmorIQ API key missing" };
     }
@@ -3084,17 +2607,6 @@ export default function register(api: OpenClawPluginApi) {
         const policyResult = await policyCheck();
         if (policyResult) {
           return policyResult;
-        }
-        const csrgResult = await verifyWithIap(
-          cached.tokenRaw,
-          tokenCheck.plan ?? {},
-          cached.executedStepIndices,
-        );
-        if (csrgResult.block) {
-          return csrgResult;
-        }
-        if (typeof csrgResult.stepIndex === "number") {
-          cached.executedStepIndices.add(csrgResult.stepIndex);
         }
         return { params: tokenCheck.params ?? event.params };
       }
